@@ -1,0 +1,67 @@
+## ─────────────────────────────────────────────────────────────────────────────
+## docker-compose.yml  —  LOCAL DEVELOPMENT
+##
+## Usage:
+##   docker compose up          # start all services (attaches to logs)
+##   docker compose up -d       # start in the background
+##   docker compose down        # stop and remove containers
+##   docker compose logs -f     # tail all logs
+##   docker compose ps          # list running services
+##
+## The frontend runs Vite dev server with HMR; edit files on your host and
+## changes appear in the browser instantly via bind-mounted volumes.
+## ─────────────────────────────────────────────────────────────────────────────
+
+services:
+
+  # ── Frontend ─────────────────────────────────────────────────────────────────
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.dev   # use the lightweight dev image
+    ports:
+      - "5173:5173"                # host:container
+    volumes:
+      # Bind-mount the source directory so file changes trigger HMR
+      - ./frontend:/app
+      # Named volume for node_modules — keeps the container's installed packages
+      # separate from the host, preventing platform mismatch (e.g. Linux vs macOS).
+      - frontend_modules:/app/node_modules
+    environment:
+      - NODE_ENV=development
+    depends_on:
+      - api
+    networks:
+      - devboard
+
+  # ── API ───────────────────────────────────────────────────────────────────────
+  api:
+    build:
+      context: ./api
+      dockerfile: Dockerfile
+    ports:
+      - "3001:3001"
+    volumes:
+      # Bind-mount API source for --watch restarts
+      - ./api:/app
+      - api_modules:/app/node_modules
+    environment:
+      - NODE_ENV=development
+      - PORT=3001
+    command: ["node", "--watch", "server.js"]
+    networks:
+      - devboard
+
+# ── Named volumes ─────────────────────────────────────────────────────────────
+# Docker manages these; they persist across `docker compose down` restarts.
+# To fully reset: docker compose down -v
+volumes:
+  frontend_modules:
+  api_modules:
+
+# ── Network ───────────────────────────────────────────────────────────────────
+# Services on the same network can reach each other by service name.
+# The frontend Vite proxy uses `http://api:3001` — "api" resolves here.
+networks:
+  devboard:
+    driver: bridge

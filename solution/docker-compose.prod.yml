@@ -1,0 +1,50 @@
+## ─────────────────────────────────────────────────────────────────────────────
+## docker-compose.prod.yml  —  PRODUCTION / STAGING SIMULATION
+##
+## Simulates a production deployment on your local machine.
+## No source bind-mounts, no dev tools — built images only.
+##
+## Usage:
+##   docker compose -f docker-compose.prod.yml up --build
+##
+## Then visit http://localhost:8080
+## ─────────────────────────────────────────────────────────────────────────────
+
+services:
+
+  # ── Frontend (nginx serving static build) ────────────────────────────────────
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile       # multi-stage production build
+      args:
+        # The frontend makes API requests to /tasks (same origin).
+        # nginx proxies /tasks → api:3001 inside the Docker network.
+        VITE_API_URL: ""
+    ports:
+      - "8080:80"
+    depends_on:
+      - api
+    networks:
+      - devboard
+    restart: unless-stopped
+
+  # ── API ───────────────────────────────────────────────────────────────────────
+  api:
+    build:
+      context: ./api
+      dockerfile: Dockerfile
+    # Port is intentionally not published to the host in production —
+    # nginx handles routing internally via the Docker network.
+    expose:
+      - "3001"
+    environment:
+      - NODE_ENV=production
+      - PORT=3001
+    networks:
+      - devboard
+    restart: unless-stopped
+
+networks:
+  devboard:
+    driver: bridge
