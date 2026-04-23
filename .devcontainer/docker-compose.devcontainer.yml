@@ -1,0 +1,17 @@
+## Overrides applied on top of solution/docker-compose.yml
+## when opening the project in a VS Code dev container or GitHub Codespaces.
+##
+## Key differences from the base Compose file:
+##   - The frontend service mounts the repo root at /workspace so VS Code
+##     can open any file in the project
+##   - The container is kept alive with `sleep infinity` — VS Code manages
+##     the process inside it, not the CMD from the Dockerfile
+
+services:
+  frontend:
+    volumes:
+      # Mount the entire repo so VS Code can browse/edit all files
+      - ..:/workspace:cached
+    # Keep the container alive — VS Code will run commands inside it
+    command: sleep infinity
+    # Don't start Vite automatically; the developer starts it from the terminal

@@ -1,0 +1,146 @@
+# ──────────────────────────────────────────────────────────────────────────────
+# SOLUTION: Dockerfile.broken — all 7 problems fixed and explained
+# ──────────────────────────────────────────────────────────────────────────────
+
+# FIX A: Pin the base image to a specific major version + use alpine
+#
+# BEFORE: FROM node:latest
+#
+# WHY IT'S BAD:
+#   "latest" is resolved at pull time. When Node 22 becomes "latest" your image
+#   silently changes on the next build. You can't reproduce old builds and you
+#   can't audit what changed. The full Debian image is also ~900 MB vs ~50 MB
+#   for alpine.
+#
+# FIX: Pin to a major version and prefer alpine:
+FROM node:20-alpine
+
+WORKDIR /app
+
+# BONUS FIX: .dockerignore
+#
+# BEFORE: no .dockerignore
+#
+# WHY IT'S BAD:
+#   Without .dockerignore, `docker build .` sends the entire directory to the
+#   Docker daemon — including node_modules (100+ MB of binaries compiled for
+#   the wrong OS), .git/, .env files, and logs. This:
+#     - Slows every build ("Sending build context…")
+#     - Risks including secrets in the build context
+#     - May bake macOS/Windows native modules into a Linux image
+#
+# FIX: Create a .dockerignore with at minimum:
+#   node_modules
+#   dist
+#   .env
+#   .env.*
+#   .git
+#
+# (Not something you fix in the Dockerfile itself — create the file alongside it)
+
+# FIX B: Copy manifests first, source code last
+#
+# BEFORE: COPY . .
+#         RUN npm install
+#
+# WHY IT'S BAD:
+#   Docker's layer cache invalidates from the changed layer downward. Copying
+#   all source files first means that changing ANY .js file invalidates the
+#   npm install layer — you reinstall all packages on every code change.
+#   npm install can take 30–120 seconds. Multiply by 20 developers × 10
+#   deploys per day.
+#
+# FIX: Copy only package.json first, run npm ci, THEN copy the rest:
+COPY package.json package-lock.json* ./
+
+# FIX C: npm ci instead of npm install
+#
+# BEFORE: RUN npm install
+#
+# WHY IT'S BAD:
+#   npm install: resolves semver ranges, can upgrade packages, modifies
+#   package-lock.json. Non-deterministic. Could silently upgrade a dep with
+#   a breaking change or security issue.
+#
+#   npm ci: reads package-lock.json exactly. Always deterministic. Fails loudly
+#   if package.json and package-lock.json are out of sync. Faster (no
+#   resolution step).
+#
+# FIX:
+RUN npm ci --omit=dev
+
+COPY . .
+
+# FIX D: Never store secrets in ENV (or ARG)
+#
+# BEFORE: ENV DB_PASSWORD=supersecret123
+#         ENV JWT_SECRET=my-jwt-secret-do-not-share
+#
+# WHY IT'S BAD:
+#   ENV values are baked into the image layer and are visible to anyone who
+#   runs `docker history <image>` or `docker inspect <container>`. If you push
+#   the image to a registry (even private), every person with read access can
+#   extract those secrets.
+#
+# FIX: Don't put secrets in the Dockerfile at all. Inject them at runtime:
+#   - docker run -e DB_PASSWORD=$DB_PASSWORD ...
+#   - In Compose: environment: - DB_PASSWORD=${DB_PASSWORD}  (reads from .env)
+#   - In production: use the platform's secrets management (Railway env vars,
+#     AWS Secrets Manager, Kubernetes Secrets, etc.)
+
+# FIX E: Don't install tools you don't need in production
+#
+# BEFORE: RUN apt-get update && apt-get install -y curl vim wget htop git
+#
+# WHY IT'S BAD:
+#   Every installed package:
+#     1. Increases image size (more bandwidth, slower deploys)
+#     2. Increases attack surface (more CVEs to worry about)
+#     3. Gives attackers more tools if they get inside the container
+#
+#   vim, htop, git have no legitimate use in a running production container.
+#   curl/wget might be needed for health checks — but Alpine already has wget
+#   and you can install curl with `apk add --no-cache curl` if needed.
+#
+# FIX: Delete the line entirely. Alpine's base image is already minimal.
+#   Only add what the application actually needs to run.
+
+# FIX (BONUS): Run as a non-root user
+#
+# Not in the original file, but a best practice to add:
+#   If an attacker exploits a vulnerability in your app, running as root gives
+#   them root inside the container. Non-root limits the blast radius.
+RUN addgroup -S appgroup && adduser -S appuser -G appgroup
+USER appuser
+
+EXPOSE 3001
+
+# FIX F: Use exec form for CMD, not shell form
+#
+# BEFORE: CMD node server.js
+#
+# WHY IT'S BAD:
+#   Shell form runs: /bin/sh -c "node server.js"
+#   The shell process (PID 1) intercepts all OS signals. When Docker sends
+#   SIGTERM to stop the container gracefully, /bin/sh doesn't forward it to
+#   node — node never knows it should shut down. Docker waits 10 seconds
+#   (the default grace period) and then sends SIGKILL. Your server is force-
+#   killed, in-flight requests fail, and connections are dropped hard.
+#
+#   Exec form runs: node server.js  (node IS PID 1, receives SIGTERM directly)
+#
+# FIX: Use JSON array syntax:
+CMD ["node", "server.js"]
+
+# ──────────────────────────────────────────────────────────────────────────────
+# SUMMARY OF ALL FIXES
+#
+#  A  node:latest      →  node:20-alpine     (pinned + smaller)
+#  B  COPY . . first   →  COPY package*.json first  (layer cache)
+#  C  npm install      →  npm ci --omit=dev   (deterministic + no devDeps)
+#  D  ENV secrets      →  inject at runtime   (never bake secrets in)
+#  E  apt-get bloat    →  deleted             (minimal image)
+#     (bonus) root     →  non-root user       (principle of least privilege)
+#  F  CMD shell form   →  CMD exec form       (correct signal handling)
+#     (bonus) .dockerignore created           (speed + security)
+# ──────────────────────────────────────────────────────────────────────────────

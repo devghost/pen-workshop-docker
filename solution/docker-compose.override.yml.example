@@ -1,0 +1,44 @@
+## ─────────────────────────────────────────────────────────────────────────────
+## docker-compose.override.yml.example
+##
+## docker-compose.override.yml lets each developer customise the stack locally
+## without touching the shared docker-compose.yml.
+##
+## HOW TO USE:
+##   cp docker-compose.override.yml.example docker-compose.override.yml
+##   # edit as needed — this file is gitignored
+##   docker compose up
+##
+## When you run `docker compose up`, Compose automatically merges:
+##   docker-compose.yml          (shared, committed)
+##   docker-compose.override.yml (personal, gitignored)
+##
+## Keys in override.yml are deep-merged on top of docker-compose.yml.
+## You only need to specify what you want to change.
+## ─────────────────────────────────────────────────────────────────────────────
+
+services:
+
+  # Example: attach Node.js inspector to the API for step-through debugging.
+  # After `docker compose up`, attach VS Code or Chrome DevTools to port 9229.
+  api:
+    command: ["node", "--inspect=0.0.0.0:9229", "--watch", "server.js"]
+    ports:
+      - "9229:9229"   # expose the inspector port to the host
+
+  # Example: mount a personal .env file with different credentials
+  # frontend:
+  #   env_file:
+  #     - .env
+  #     - .env.local   # personal overrides — gitignored
+
+  # Example: run postgres on a non-standard host port to avoid conflicts
+  # postgres:
+  #   ports:
+  #     - "5433:5432"
+
+  # Example: enable verbose logging for a specific service
+  # api:
+  #   environment:
+  #     - DEBUG=express:*
+  #     - LOG_LEVEL=debug

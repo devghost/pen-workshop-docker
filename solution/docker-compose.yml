@@ -5,11 +5,16 @@
 ##   docker compose up          # start all services (attaches to logs)
 ##   docker compose up -d       # start in the background
 ##   docker compose down        # stop and remove containers
+##   docker compose down -v     # stop + remove volumes (full reset)
 ##   docker compose logs -f     # tail all logs
 ##   docker compose ps          # list running services
+##   make up / make down        # shorthand via the Makefile
 ##
-## The frontend runs Vite dev server with HMR; edit files on your host and
-## changes appear in the browser instantly via bind-mounted volumes.
+## Services:
+##   frontend  →  http://localhost:5173  (Vite dev server + HMR)
+##   api       →  http://localhost:3001  (Express REST API)
+##   postgres  →  localhost:5432         (PostgreSQL 16)
+##   adminer   →  http://localhost:8081  (database GUI)
 ## ─────────────────────────────────────────────────────────────────────────────
 
 services:
@@ -18,21 +23,25 @@ services:
   frontend:
     build:
       context: ./frontend
-      dockerfile: Dockerfile.dev   # use the lightweight dev image
+      dockerfile: Dockerfile.dev
     ports:
-      - "5173:5173"                # host:container
+      - "5173:5173"
     volumes:
-      # Bind-mount the source directory so file changes trigger HMR
       - ./frontend:/app
-      # Named volume for node_modules — keeps the container's installed packages
-      # separate from the host, preventing platform mismatch (e.g. Linux vs macOS).
       - frontend_modules:/app/node_modules
     environment:
       - NODE_ENV=development
     depends_on:
-      - api
+      api:
+        condition: service_healthy
     networks:
       - devboard
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:5173"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
 
   # ── API ───────────────────────────────────────────────────────────────────────
   api:
@@ -42,26 +51,69 @@ services:
     ports:
       - "3001:3001"
     volumes:
-      # Bind-mount API source for --watch restarts
       - ./api:/app
       - api_modules:/app/node_modules
     environment:
       - NODE_ENV=development
       - PORT=3001
+      - DATABASE_URL=postgresql://devboard:devboard@postgres:5432/devboard
     command: ["node", "--watch", "server.js"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - devboard
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3001/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 15s
+
+  # ── PostgreSQL ────────────────────────────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB:       devboard
+      POSTGRES_USER:     devboard
+      POSTGRES_PASSWORD: devboard
+    volumes:
+      # Data persists across restarts; removed only with `docker compose down -v`
+      - postgres_data:/var/lib/postgresql/data
+      # Init script — runs once when the data volume is first created
+      - ./api/db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    ports:
+      # Publish to host so you can connect with psql or a GUI tool
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U devboard -d devboard"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - devboard
+
+  # ── Adminer (database GUI) ────────────────────────────────────────────────────
+  # Visit http://localhost:8081
+  # System: PostgreSQL  Server: postgres  User: devboard  Password: devboard  DB: devboard
+  adminer:
+    image: adminer:4
+    ports:
+      - "8081:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
     networks:
       - devboard
 
 # ── Named volumes ─────────────────────────────────────────────────────────────
-# Docker manages these; they persist across `docker compose down` restarts.
-# To fully reset: docker compose down -v
 volumes:
   frontend_modules:
   api_modules:
+  postgres_data:      # PostgreSQL data — survives container restarts
 
 # ── Network ───────────────────────────────────────────────────────────────────
-# Services on the same network can reach each other by service name.
-# The frontend Vite proxy uses `http://api:3001` — "api" resolves here.
 networks:
   devboard:
     driver: bridge

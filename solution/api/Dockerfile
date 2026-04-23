@@ -27,5 +27,11 @@ ENV PORT=3001
 
 EXPOSE 3001
 
+# HEALTHCHECK — Docker (and Compose) uses this to determine if the container
+# is ready to serve traffic. Status is visible in `docker ps` and `docker compose ps`.
+# wget ships with Alpine; no extra install needed.
+HEALTHCHECK --interval=10s --timeout=5s --retries=5 --start-period=15s \
+  CMD wget -qO- http://localhost:3001/health || exit 1
+
 # Use `node` directly, not `npm start`, so SIGTERM is received by node
 CMD ["node", "server.js"]

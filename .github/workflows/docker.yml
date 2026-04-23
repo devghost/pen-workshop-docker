@@ -1,0 +1,132 @@
+name: Docker CI
+
+# Runs on every push and pull request to main.
+# Builds both images, runs a smoke test, and (on main) pushes to Docker Hub.
+#
+# Required repository secrets (Settings → Secrets and variables → Actions):
+#   DOCKERHUB_USERNAME  — your Docker Hub username
+#   DOCKERHUB_TOKEN     — Docker Hub access token (not your password)
+#     Create one at: hub.docker.com → Account Settings → Security → New Access Token
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  # Change these to match your Docker Hub username / image names
+  API_IMAGE:      ${{ secrets.DOCKERHUB_USERNAME }}/devboard-api
+  FRONTEND_IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/devboard-frontend
+
+jobs:
+  # ── Build & test ─────────────────────────────────────────────────────────────
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Set up Docker Buildx for multi-platform builds and advanced caching
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # ── Build API ────────────────────────────────────────────────────────────
+      - name: Build API image
+        uses: docker/build-push-action@v5
+        with:
+          context: ./solution/api
+          push: false
+          load: true
+          tags: devboard-api:ci
+          # GitHub Actions cache — layers are stored in the Actions cache.
+          # Subsequent runs with the same package.json skip npm ci entirely.
+          cache-from: type=gha,scope=api
+          cache-to:   type=gha,scope=api,mode=max
+
+      # ── Build frontend ───────────────────────────────────────────────────────
+      - name: Build frontend image
+        uses: docker/build-push-action@v5
+        with:
+          context: ./solution/frontend
+          push: false
+          load: true
+          tags: devboard-frontend:ci
+          cache-from: type=gha,scope=frontend
+          cache-to:   type=gha,scope=frontend,mode=max
+
+      # ── Smoke test ───────────────────────────────────────────────────────────
+      # Start the API container and confirm it responds on /health
+      - name: Smoke test — API health check
+        run: |
+          docker run -d --name api-test -p 3001:3001 devboard-api:ci
+          # Wait up to 15 s for the API to be ready
+          for i in $(seq 1 15); do
+            if curl -sf http://localhost:3001/health; then
+              echo "API is healthy"
+              break
+            fi
+            echo "Waiting... ($i)"
+            sleep 1
+          done
+          docker rm -f api-test
+
+      # ── Image size report ────────────────────────────────────────────────────
+      - name: Report image sizes
+        run: docker images devboard-api:ci devboard-frontend:ci
+
+  # ── Push to Docker Hub (main branch only) ────────────────────────────────────
+  push:
+    needs: build
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # Tag strategy:
+      #   :latest          — always points to the newest main build
+      #   :YYYY-MM-DD      — date-stamped tag for easy rollback
+      #   :sha-<short-sha> — immutable tag for exact reproducibility
+      - name: Generate image tags
+        id: tags
+        run: |
+          DATE=$(date +%Y-%m-%d)
+          SHA=$(echo ${{ github.sha }} | cut -c1-7)
+          echo "date=$DATE" >> $GITHUB_OUTPUT
+          echo "sha=sha-$SHA" >> $GITHUB_OUTPUT
+
+      - name: Build and push API
+        uses: docker/build-push-action@v5
+        with:
+          context: ./solution/api
+          push: true
+          tags: |
+            ${{ env.API_IMAGE }}:latest
+            ${{ env.API_IMAGE }}:${{ steps.tags.outputs.date }}
+            ${{ env.API_IMAGE }}:${{ steps.tags.outputs.sha }}
+          cache-from: type=gha,scope=api
+          cache-to:   type=gha,scope=api,mode=max
+
+      - name: Build and push frontend
+        uses: docker/build-push-action@v5
+        with:
+          context: ./solution/frontend
+          push: true
+          tags: |
+            ${{ env.FRONTEND_IMAGE }}:latest
+            ${{ env.FRONTEND_IMAGE }}:${{ steps.tags.outputs.date }}
+            ${{ env.FRONTEND_IMAGE }}:${{ steps.tags.outputs.sha }}
+          cache-from: type=gha,scope=frontend
+          cache-to:   type=gha,scope=frontend,mode=max
